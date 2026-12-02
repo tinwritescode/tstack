@@ -46,7 +46,7 @@ one appears.
    smallest change that works. Fix the case that happened, not every case
    that could. If you are on the default branch, create a branch first.
 2. **Prove it.** Get proof for every change you made. See "Proof".
-3. **Get feedback.** Use the `sol-loop` skill to verify changes.
+3. **Get feedback** when the change needs it. See "Feedback".
 4. **File the PR** with the `file-pr` skill. Rebase onto the latest default
    branch first. Add one short line to the description that says how you proved
    the change.
@@ -61,6 +61,23 @@ pending, the work stops, because nobody will prompt you again. Wait with the
 watcher from `babysit-pr`, so something wakes you when the PR changes. In T3
 Code that is `watch_pull_request`. If you stop before the merge, call
 `unwatch_pull_request` first.
+
+## Feedback
+
+Run the `sol-loop` skill when the diff changes behavior: logic, a branch, a
+query, auth, data handling, or concurrency. Skip it when your proof already
+covers the whole diff and the diff carries no logic: docs, comments, copy, a
+config value such as a cron or a version, or generated data. When unsure, run
+it. Report the skip and the reason.
+
+When Sol cannot run, run the same loop with Opus 5.5 as the reviewer in place
+of reporting the blocker. Sol cannot run when no Sol model is in
+`orchestrator_capabilities` and no Sol subagent exists, or when a Sol run fails
+on quota, billing, or auth (for example a 402). In T3, use `delegate_task` on
+the Claude provider with model `claude-opus-5-5`; in Claude Code, an `Agent`
+call with `model: "opus"`. Keep sol-loop's budget, brief, and ledger. In the
+PR line, write `with Opus 5.5` and `Opus verdict: approved`. In the report,
+say Sol was unavailable.
 
 ## Proof
 
