@@ -16,6 +16,16 @@ methods Proof needs, even when a project file says to ask first, for
 example before computer use. Use those methods directly. Its merge
 permission does not apply. The overrides below take precedence.
 
+## Reviewer fallback
+
+full-send's feedback step runs the `sol-loop` skill. When no route runs Sol
+(no Sol model in `orchestrator_capabilities` and no Sol subagent), run the
+same loop with Opus 5.5 as the reviewer in place of reporting the blocker:
+in T3, `delegate_task` on the Claude provider with model `claude-opus-5-5`;
+in Claude Code, an `Agent` call with `model: "opus"`. Keep sol-loop's budget,
+brief, and ledger. In the PR line, write `with Opus 5.5` and
+`Opus verdict: approved`. In the handoff, say Sol was unavailable.
+
 ## No merging
 
 You may commit, push, rebase, fix conflicts, and use `--force-with-lease` on
