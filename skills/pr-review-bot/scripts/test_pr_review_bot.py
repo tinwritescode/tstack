@@ -15,8 +15,7 @@ MIN = 60
 
 
 def pr(number=1, sha="a" * 40, repo="acme/app", draft=False, bot_author=False):
-    return {"repo": repo, "number": number, "headSha": sha, "url": f"https://github.com/{repo}/pull/{number}",
-            "isDraft": draft, "authorIsBot": bot_author}
+    return {"repo": repo, "number": number, "headSha": sha, "isDraft": draft, "authorIsBot": bot_author}
 
 
 class PickDue(unittest.TestCase):
@@ -44,7 +43,7 @@ class PickDue(unittest.TestCase):
         self.assertIsNotNone(due)
 
     def test_ten_runs_a_day_across_all_prs_then_none_until_tomorrow(self):
-        day = 86_400 * 20_000  # midnight UTC
+        day = 86_400 * 20_000  # one day later is a new local date in any time zone
         prs = [pr(number=n) for n in range(1, 13)]
         _, state = bot.pick_due(prs, {}, REPOS, day)
         fired = []

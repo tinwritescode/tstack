@@ -31,8 +31,9 @@ LABEL = "com.tstack.pr-review-bot"
 PLIST = os.path.join(HOME, "Library", "LaunchAgents", f"{LABEL}.plist")
 KEYCHAIN = ["-s", "pr-review-bot", "-a", "webhook"]
 
+# Your own PRs never match: GitHub can't request a review from a PR's author.
 SEARCH = """{ search(query: "is:pr is:open user-review-requested:@me", type: ISSUE, first: 50) {
-  nodes { ... on PullRequest { number url isDraft headRefOid
+  nodes { ... on PullRequest { number isDraft headRefOid
     author { __typename } repository { nameWithOwner } } } } }"""
 
 
@@ -52,22 +53,22 @@ def pick_due(prs, state, repos, now):
     fired = {k: t for k, t in state.get("fired", {}).items() if now - t < DAY}
     today = time.strftime("%Y-%m-%d", time.localtime(now))
     count = state.get("count", 0) if state.get("day") == today else 0
-    nothing = {"seen": seen, "fired": fired, "day": today, "count": count}
+    unchanged = {"seen": seen, "fired": fired, "day": today, "count": count}
     if count >= DAILY_CAP:
-        return None, nothing
+        return None, unchanged
     # Least recently fired first, so one PR that keeps asking can't starve the rest.
     for p in sorted(prs, key=lambda p: fired.get(key(p), 0)):
         quiet = now - seen[key(p)]["since"] >= QUIET
         cooled = key(p) not in fired or now - fired[key(p)] >= GAP
         if quiet and cooled:
-            return p, {**nothing, "fired": {**fired, key(p): now}, "count": count + 1}
-    return None, nothing
+            return p, {**unchanged, "fired": {**fired, key(p): now}, "count": count + 1}
+    return None, unchanged
 
 
 def search():
     out = subprocess.run(["gh", "api", "graphql", "-f", f"query={SEARCH}"],
                          check=True, capture_output=True, text=True).stdout
-    return [{"repo": n["repository"]["nameWithOwner"], "number": n["number"], "url": n["url"],
+    return [{"repo": n["repository"]["nameWithOwner"], "number": n["number"],
              "headSha": n["headRefOid"], "isDraft": n["isDraft"],
              # A deleted author comes back as null; treat it as a person.
              "authorIsBot": (n.get("author") or {}).get("__typename") == "Bot"}
@@ -79,14 +80,19 @@ def on_battery():
     return "Battery Power" in out
 
 
-def get_secret():
+def read_secret():
     found = subprocess.run(["security", "find-generic-password", *KEYCHAIN, "-w"],
                            capture_output=True, text=True)
-    if found.returncode == 0:
-        return found.stdout.strip()
-    value = secrets.token_hex(32)
-    subprocess.run(["security", "add-generic-password", *KEYCHAIN, "-w", value], check=True)
-    return value
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def print_secret():
+    value = read_secret()
+    if value is None:
+        value = secrets.token_hex(32)
+        # shortcut: the value is on security's argv for a moment, visible to ps; fine on a one-user Mac.
+        subprocess.run(["security", "add-generic-password", *KEYCHAIN, "-w", value], check=True)
+    print(value)
 
 
 def load_config():
@@ -117,9 +123,9 @@ def save_state(state):
     os.replace(tmp, STATE)
 
 
-def post(url, pr):
-    body = json.dumps({k: pr[k] for k in ("repo", "number", "headSha", "url")}).encode()
-    signature = hmac.new(get_secret().encode(), body, hashlib.sha256).hexdigest()
+def post(url, secret, pr):
+    body = json.dumps({k: pr[k] for k in ("repo", "number", "headSha")}).encode()
+    signature = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     request = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": "application/json", "X-Hub-Signature-256": f"sha256={signature}"})
     with urllib.request.urlopen(request, timeout=30):
@@ -134,11 +140,18 @@ def run():
     if on_battery():
         return
     config = load_config()
-    due, state = pick_due(search(), load_state(), config["repos"], time.time())
+    secret = read_secret()
+    if secret is None:
+        return log("no signing secret in the Keychain. Run the skill's setup.")
+    try:
+        prs = search()
+    except subprocess.CalledProcessError as e:
+        return log(f"gh search failed: {e.stderr.strip()[:200]}")
+    due, state = pick_due(prs, load_state(), config["repos"], time.time())
     save_state(state)  # before the POST: a failed POST counts as a run and retries after GAP
     if due:
         try:
-            post(config["webhookUrl"], due)
+            post(config["webhookUrl"], secret, due)
             log(f"started a review of {key(due)} at {due['headSha'][:9]}")
         except OSError as e:
             log(f"could not start a review of {key(due)}: {e}")
@@ -183,7 +196,7 @@ def status():
     print("on" if loaded else "off")
     print(f"runs today: {state.get('count', 0)} of {DAILY_CAP} ({state.get('day', '-')})")
     for k, since in state.get("seen", {}).items():
-        print(f"  waiting: {k} at {since['sha'][:9]}")
+        print(f"  requested: {k} at {since['sha'][:9]}")
     if os.path.exists(LOG):
         with open(LOG) as f:
             print("".join(f.readlines()[-5:]), end="")
@@ -191,7 +204,7 @@ def status():
 
 def main():
     commands = {"on": turn_on, "off": turn_off, "status": status, "run": run,
-                "secret": lambda: print(get_secret())}
+                "secret": print_secret}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     commands[sys.argv[1]]()

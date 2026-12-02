@@ -10,12 +10,14 @@ Needs macOS (launchd and Keychain), `python3`, an authenticated `gh`, the
 
 1. **Repos.** Ask the user which repos to review and the local clone of each.
    For each one, `git -C <clone> remote get-url origin` must point at that repo.
-2. **Secret.** `<bot> secret` prints the signing secret, creating it in the
-   Keychain the first time.
+2. **Secret.** Run `<bot> secret | pbcopy`. It creates the signing secret in
+   the Keychain the first time and copies it, so it stays out of this
+   thread. Call `request_secret` and ask the user to paste it. You get a
+   `secretRef`.
 3. **Task.** Call `schedule_task`:
    - `title`: `pr-review-bot`
    - `prompt`: `Run the pr-review-bot skill for this review request: repo {{body.repo}}, PR {{body.number}}, head {{body.headSha}}.`
-   - `schedule`: `{type: "webhook", signature: {header: "X-Hub-Signature-256", encoding: "hex", prefix: "sha256=", secret: <the secret>}, maxDeliveryAgeMinutes: 60}`
+   - `schedule`: `{type: "webhook", signature: {header: "X-Hub-Signature-256", encoding: "hex", prefix: "sha256=", secretRef: <the secretRef>}, maxDeliveryAgeMinutes: 60}`
    - `bindToCurrentThread`: `false`, so each run gets its own thread.
 
    The result carries `webhookUrl`. Without it, T3 Connect remote access is
@@ -40,4 +42,6 @@ Needs macOS (launchd and Keychain), `python3`, an authenticated `gh`, the
 
 Run `<bot> off`. Delete the `pr-review-bot` task in T3 Code. Delete the
 config, `~/.local/state/pr-review-bot/`, and the Keychain item:
-`security delete-generic-password -s pr-review-bot -a webhook`.
+`security delete-generic-password -s pr-review-bot -a webhook`. In each
+clone, delete the fetched refs:
+`git for-each-ref --format='delete %(refname)' refs/pr-review-bot/ | git update-ref --stdin`.
