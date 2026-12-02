@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""pr-review-bot: start a T3 Code review run for each PR that asks for your review.
+
+  pr-review-bot on|off|status   load, unload or show the launchd poller
+  pr-review-bot run             poll once (launchd runs this every 5 minutes)
+  pr-review-bot secret          print the webhook signing secret, creating it once
+"""
+import hashlib
+import hmac
+import json
+import os
+import plistlib
+import secrets
+import subprocess
+import sys
+import time
+import urllib.request
+
+QUIET = 10 * 60  # a head must sit still this long, so quick fix-up pushes land first
+GAP = 30 * 60  # between two runs on the same PR; a failed run retries after this
+DAILY_CAP = 10  # runs per local day, across all PRs
+DAY = 24 * 60 * 60
+INTERVAL = 5 * 60
+
+HOME = os.path.expanduser("~")
+CONFIG = os.path.join(HOME, ".config", "pr-review-bot", "config.json")
+STATE_DIR = os.path.join(HOME, ".local", "state", "pr-review-bot")
+STATE = os.path.join(STATE_DIR, "state.json")
+LOG = os.path.join(STATE_DIR, "poll.log")
+LABEL = "com.tstack.pr-review-bot"
+PLIST = os.path.join(HOME, "Library", "LaunchAgents", f"{LABEL}.plist")
+KEYCHAIN = ["-s", "pr-review-bot", "-a", "webhook"]
+
+SEARCH = """{ search(query: "is:pr is:open user-review-requested:@me", type: ISSUE, first: 50) {
+  nodes { ... on PullRequest { number url isDraft headRefOid
+    author { __typename } repository { nameWithOwner } } } } }"""
+
+
+def key(pr):
+    return f"{pr['repo']}#{pr['number']}"
+
+
+def pick_due(prs, state, repos, now):
+    """Return (the PR to review now or None, the next state). Pure."""
+    prs = [p for p in prs if p["repo"] in repos and not p["isDraft"] and not p["authorIsBot"]]
+    old_seen = state.get("seen", {})
+    seen = {}
+    for p in prs:
+        prev = old_seen.get(key(p))
+        same_head = prev is not None and prev["sha"] == p["headSha"]
+        seen[key(p)] = {"sha": p["headSha"], "since": prev["since"] if same_head else now}
+    fired = {k: t for k, t in state.get("fired", {}).items() if now - t < DAY}
+    today = time.strftime("%Y-%m-%d", time.localtime(now))
+    count = state.get("count", 0) if state.get("day") == today else 0
+    nothing = {"seen": seen, "fired": fired, "day": today, "count": count}
+    if count >= DAILY_CAP:
+        return None, nothing
+    # Least recently fired first, so one PR that keeps asking can't starve the rest.
+    for p in sorted(prs, key=lambda p: fired.get(key(p), 0)):
+        quiet = now - seen[key(p)]["since"] >= QUIET
+        cooled = key(p) not in fired or now - fired[key(p)] >= GAP
+        if quiet and cooled:
+            return p, {**nothing, "fired": {**fired, key(p): now}, "count": count + 1}
+    return None, nothing
+
+
+def search():
+    out = subprocess.run(["gh", "api", "graphql", "-f", f"query={SEARCH}"],
+                         check=True, capture_output=True, text=True).stdout
+    return [{"repo": n["repository"]["nameWithOwner"], "number": n["number"], "url": n["url"],
+             "headSha": n["headRefOid"], "isDraft": n["isDraft"],
+             # A deleted author comes back as null; treat it as a person.
+             "authorIsBot": (n.get("author") or {}).get("__typename") == "Bot"}
+            for n in json.loads(out)["data"]["search"]["nodes"] if n]
+
+
+def on_battery():
+    out = subprocess.run(["pmset", "-g", "ps"], capture_output=True, text=True).stdout
+    return "Battery Power" in out
+
+
+def get_secret():
+    found = subprocess.run(["security", "find-generic-password", *KEYCHAIN, "-w"],
+                           capture_output=True, text=True)
+    if found.returncode == 0:
+        return found.stdout.strip()
+    value = secrets.token_hex(32)
+    subprocess.run(["security", "add-generic-password", *KEYCHAIN, "-w", value], check=True)
+    return value
+
+
+def load_config():
+    try:
+        with open(CONFIG) as f:
+            config = json.load(f)
+    except (OSError, ValueError):
+        config = {}
+    repos, url = config.get("repos"), config.get("webhookUrl")
+    if not isinstance(repos, dict) or not repos or not isinstance(url, str) or not url.startswith("https://"):
+        sys.exit(f"{CONFIG} needs a non-empty \"repos\" map and an https \"webhookUrl\". Run the skill's setup.")
+    return config
+
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f)
+    os.replace(tmp, STATE)
+
+
+def post(url, pr):
+    body = json.dumps({k: pr[k] for k in ("repo", "number", "headSha", "url")}).encode()
+    signature = hmac.new(get_secret().encode(), body, hashlib.sha256).hexdigest()
+    request = urllib.request.Request(url, data=body, method="POST", headers={
+        "Content-Type": "application/json", "X-Hub-Signature-256": f"sha256={signature}"})
+    with urllib.request.urlopen(request, timeout=30):
+        pass
+
+
+def log(message):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), message, flush=True)
+
+
+def run():
+    if on_battery():
+        return
+    config = load_config()
+    due, state = pick_due(search(), load_state(), config["repos"], time.time())
+    save_state(state)  # before the POST: a failed POST counts as a run and retries after GAP
+    if due:
+        try:
+            post(config["webhookUrl"], due)
+            log(f"started a review of {key(due)} at {due['headSha'][:9]}")
+        except OSError as e:
+            log(f"could not start a review of {key(due)}: {e}")
+
+
+def launchctl(*args):
+    return subprocess.run(["launchctl", *args], capture_output=True, text=True)
+
+
+def turn_on():
+    load_config()
+    os.makedirs(STATE_DIR, exist_ok=True)
+    os.makedirs(os.path.dirname(PLIST), exist_ok=True)
+    with open(PLIST, "wb") as f:
+        plistlib.dump({
+            "Label": LABEL,
+            "ProgramArguments": [sys.executable, os.path.abspath(__file__), "run"],
+            "StartInterval": INTERVAL,
+            "RunAtLoad": True,
+            "EnvironmentVariables": {"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+            "StandardOutPath": LOG,
+            "StandardErrorPath": LOG,
+        }, f)
+    domain = f"gui/{os.getuid()}"
+    launchctl("bootout", domain, PLIST)
+    done = launchctl("bootstrap", domain, PLIST)
+    if done.returncode != 0:
+        sys.exit(f"launchctl bootstrap failed: {done.stderr.strip()}")
+    print(f"on: polling every {INTERVAL // 60} minutes. Log: {LOG}")
+
+
+def turn_off():
+    launchctl("bootout", f"gui/{os.getuid()}", PLIST)
+    if os.path.exists(PLIST):
+        os.remove(PLIST)
+    print("off")
+
+
+def status():
+    loaded = launchctl("print", f"gui/{os.getuid()}/{LABEL}").returncode == 0
+    state = load_state()
+    print("on" if loaded else "off")
+    print(f"runs today: {state.get('count', 0)} of {DAILY_CAP} ({state.get('day', '-')})")
+    for k, since in state.get("seen", {}).items():
+        print(f"  waiting: {k} at {since['sha'][:9]}")
+    if os.path.exists(LOG):
+        with open(LOG) as f:
+            print("".join(f.readlines()[-5:]), end="")
+
+
+def main():
+    commands = {"on": turn_on, "off": turn_off, "status": status, "run": run,
+                "secret": lambda: print(get_secret())}
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
+        sys.exit(__doc__)
+    commands[sys.argv[1]]()
+
+
+if __name__ == "__main__":
+    main()

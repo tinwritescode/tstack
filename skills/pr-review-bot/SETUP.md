@@ -1,0 +1,43 @@
+# pr-review-bot setup
+
+`<bot>` is `scripts/pr-review-bot` in this skill's directory, by absolute path.
+
+## Set up
+
+Needs macOS (launchd and Keychain), `python3`, an authenticated `gh`, the
+`code-review` and `leaving-pr-comments` skills, and T3 Code with the
+`schedule_task` tool. Without `schedule_task`, stop: the bot needs T3 Code.
+
+1. **Repos.** Ask the user which repos to review and the local clone of each.
+   For each one, `git -C <clone> remote get-url origin` must point at that repo.
+2. **Secret.** `<bot> secret` prints the signing secret, creating it in the
+   Keychain the first time.
+3. **Task.** Call `schedule_task`:
+   - `title`: `pr-review-bot`
+   - `prompt`: `Run the pr-review-bot skill for this review request: repo {{body.repo}}, PR {{body.number}}, head {{body.headSha}}.`
+   - `schedule`: `{type: "webhook", signature: {header: "X-Hub-Signature-256", encoding: "hex", prefix: "sha256=", secret: <the secret>}, maxDeliveryAgeMinutes: 60}`
+   - `bindToCurrentThread`: `false`, so each run gets its own thread.
+
+   The result carries `webhookUrl`. Without it, T3 Connect remote access is
+   off: ask the user to turn it on, or to copy the task's URL from T3 Code's
+   Settings.
+4. **Config.** Write `~/.config/pr-review-bot/config.json` with mode 600:
+
+   ```json
+   {"repos": {"owner/name": "/abs/path/to/clone"}, "webhookUrl": "<webhookUrl>"}
+   ```
+
+5. **On.** Run `<bot> on`, then `<bot> status`. Status should read `on`.
+
+## Day to day
+
+- `<bot> off` stops polling. `<bot> on` starts it again.
+- `<bot> status` shows whether polling is on, today's run count, the PRs that
+  are waiting, and the last log lines.
+- To add a repo, edit `repos` in the config. The next poll picks it up.
+
+## Remove
+
+Run `<bot> off`. Delete the `pr-review-bot` task in T3 Code. Delete the
+config, `~/.local/state/pr-review-bot/`, and the Keychain item:
+`security delete-generic-password -s pr-review-bot -a webhook`.
