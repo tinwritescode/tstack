@@ -5,12 +5,11 @@ description: Use whenever leaving comments on GitHub.
 
 # Leaving PR Comments
 
-Prefix every agent-authored comment left on the user's behalf with this GitHub
-note callout:
+Start every agent-authored comment left on the user's behalf with one small
+attribution line, then a blank line, then the comment:
 
 ```md
-> [!NOTE]
-> 🤖 **<model> responding on behalf of <user>**
+<sub>🤖 <model> for <user></sub>
 
 Actual comment starts here.
 ```
@@ -23,9 +22,9 @@ If the harness does not expose a model name, use the harness name. Do not guess.
 Before posting, check the entire comment, including quoted text and
 attachments, for secrets and private details.
 
-Keep the attribution inside the note and the actual reply outside it. The
-context line must start with the robot emoji. Do not add a horizontal rule,
-Setext underline, heading, signature footer, or a second attribution.
+Keep the attribution to that one line. It must start with the robot emoji. Do
+not use a callout box, horizontal rule, Setext underline, heading, signature
+footer, or a second attribution.
 
 Apply this format to top-level PR comments, inline review comments, replies to
 bots or reviewers, and written explanations used before resolving or
