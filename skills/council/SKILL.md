@@ -17,7 +17,7 @@ those. Otherwise use these three:
 
 | Delegate | T3 Code target |
 | --- | --- |
-| Claude Opus | native subagent (`Agent`, `model: "opus"`, `effort: "high"`) |
+| Claude Opus 5.5 | native subagent (`Agent`, `model: "opus"`, `effort: "high"`) |
 | GPT 6.2 Sol | `magpie-codex` / `xpiki/gpt-6.2-sol`, `reasoningEffort: "high"` |
 | Gemini 4 Neon | `antigravity` / `gemini-4-neon`, `thought_level: "high"` |
 
@@ -51,7 +51,7 @@ Rounds: 2
 
 | Delegate | Round 1 | Round 2 |
 | --- | --- | --- |
-| Claude Opus | 7/10 | 9/10 |
+| Claude Opus 5.5 | 7/10 | 9/10 |
 | GPT 6.2 Sol | 8/10 | 10/10 |
 | Gemini 4 Neon | 7/10 | 9/10 |
 ```
