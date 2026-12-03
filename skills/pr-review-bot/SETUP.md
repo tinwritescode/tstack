@@ -23,9 +23,9 @@ Needs macOS (launchd), `python3`, an authenticated `gh`, the `code-review` and
 ## Day to day
 
 - `<bot> off` stops polling. `<bot> on` starts it again.
-- `<bot> status` shows whether polling is on, today's run count, and each
-  requested or recently reviewed PR with its latest round, score and CI (read
-  with `gh`), then the last log lines.
+- `<bot> status` shows whether polling is on, today's run count, and each PR
+  that is requested or was started in the last day, with its latest round,
+  score and CI (read with `gh`), then the last log lines.
 - Only threads that started count toward the daily cap. If T3 Code is not
   running, the PR retries after 30 minutes. If `t3` is missing or a clone is
   not a T3 Code project, the bot stops, shows a macOS notification, and

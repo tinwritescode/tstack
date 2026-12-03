@@ -89,6 +89,10 @@ class SummaryLine(unittest.TestCase):
                 "## Code review r2: 7/10 at `abc123def`\n\n- nit\n\n**CI:** failed: lint.\n")
         self.assertEqual(bot.summary_line(body), "r2: 7/10 at `abc123def`, CI failed: lint.")
 
+    def test_a_summary_in_the_older_format_has_no_round_line(self):
+        body = "<!-- CODE_REVIEW_SUMMARY -->\n\n## Code review\n\n**Round 2 · head `c5ca046`**\n"
+        self.assertEqual(bot.summary_line(body), "summary without a round heading")
+
     def test_no_summary_yet(self):
         self.assertEqual(bot.summary_line(""), "no review posted yet")
 

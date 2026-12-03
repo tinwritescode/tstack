@@ -79,9 +79,11 @@ def outcome(code, output):
 
 
 def summary_line(body):
-    heading = re.search(r"^## Code review (.+)$", body, re.M)
-    if not heading:
+    if MARKER not in body:
         return "no review posted yet"
+    heading = re.search(r"^## Code review (r\d+.*)$", body, re.M)
+    if not heading:
+        return "summary without a round heading"
     ci = re.search(r"^\*\*CI:\*\* (.+)$", body, re.M)
     return f"{heading[1]}, CI {ci[1]}" if ci else heading[1]
 
@@ -123,6 +125,9 @@ def load_config():
     repos = config.get("repos")
     if not isinstance(repos, dict) or not repos:
         sys.exit(f"{CONFIG} needs a non-empty \"repos\" map. Run the skill's setup.")
+    for repo, clone in repos.items():
+        if not isinstance(clone, str) or not os.path.isabs(clone) or not os.path.isdir(clone):
+            sys.exit(f"{CONFIG}: the clone for {repo} must be the absolute path of a directory.")
     return config
 
 
@@ -149,8 +154,8 @@ def start_review(pr, clone):
     try:
         done = subprocess.run([T3, "thread", "start", "--title", f"Review {key(pr)}", clone, message],
                               capture_output=True, text=True, timeout=60)
-    except FileNotFoundError:
-        return 127, f"{T3} not found"
+    except OSError as e:  # missing or not executable
+        return 127, f"cannot run {T3}: {e.strerror}"
     except subprocess.TimeoutExpired:
         return None, "timed out after 60 seconds"
     return done.returncode, (done.stdout + done.stderr).strip()
@@ -202,9 +207,6 @@ def launchctl(*args):
 
 def turn_on():
     load_config()
-    state = load_state()
-    if state.pop("broken", None):
-        save_state(state)
     os.makedirs(STATE_DIR, exist_ok=True)
     os.makedirs(os.path.dirname(PLIST), exist_ok=True)
     with open(PLIST, "wb") as f:
@@ -219,6 +221,9 @@ def turn_on():
         }, f)
     domain = f"gui/{os.getuid()}"
     launchctl("bootout", domain, PLIST)
+    state = load_state()  # after bootout, so a run in flight can't write broken back
+    if state.pop("broken", None):
+        save_state(state)
     done = launchctl("bootstrap", domain, PLIST)
     if done.returncode != 0:
         sys.exit(f"launchctl bootstrap failed: {done.stderr.strip()}")
@@ -241,9 +246,14 @@ def status():
     print(f"runs today: {state.get('count', 0)} of {DAILY_CAP} ({state.get('day', '-')})")
     seen = state.get("seen", {})
     if seen or state.get("fired"):
-        login = gh("api", "user", "--jq", ".login").strip()
+        try:
+            login = gh("api", "user", "--jq", ".login").strip()
+        except subprocess.CalledProcessError as e:
+            login = None
+            print(f"  gh failed, so no review details: {e.stderr.strip()[:100]}")
     for k in sorted({*seen, *state.get("fired", {})}):
-        print(f"  {k}: {'requested' if k in seen else 'reviewed'}, {latest_summary(k, login)}")
+        detail = latest_summary(k, login) if login else ""
+        print(f"  {k}: {'requested' if k in seen else 'no longer requested'}{detail and ', ' + detail}")
     if os.path.exists(LOG):
         with open(LOG) as f:
             print("".join(f.readlines()[-5:]), end="")
