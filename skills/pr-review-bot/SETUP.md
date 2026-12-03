@@ -34,8 +34,13 @@ Needs macOS (launchd and Keychain), `python3`, an authenticated `gh`, the
 ## Day to day
 
 - `<bot> off` stops polling. `<bot> on` starts it again.
-- `<bot> status` shows whether polling is on, today's run count, the PRs that
-  are waiting, and the last log lines.
+- `<bot> status` shows whether polling is on, today's run count, and each
+  requested or recently reviewed PR with its latest round, score and CI (read
+  with `gh`), then the last log lines.
+- Only runs T3 accepted count toward the daily cap. A network or 5xx failure
+  retries after 30 minutes. A 4xx from the webhook (except 408 and 429)
+  stops the bot, shows a macOS notification, and `status` reads `broken`.
+  Fix the cause, then run `<bot> on` to clear it.
 - To add a repo, edit `repos` in the config. The next poll picks it up.
 
 ## Remove

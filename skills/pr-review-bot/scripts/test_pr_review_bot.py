@@ -50,6 +50,8 @@ class PickDue(unittest.TestCase):
         for tick in range(1, 13):
             due, state = bot.pick_due(prs, state, REPOS, day + 10 * MIN + tick)
             fired.append(due and due["number"])
+            if due:
+                state = bot.delivered(state)
         self.assertEqual(fired, list(range(1, 11)) + [None, None])
         due, _ = bot.pick_due(prs, state, REPOS, day + 86_400)
         self.assertEqual(due["number"], 11)
@@ -59,6 +61,31 @@ class PickDue(unittest.TestCase):
             _, state = bot.pick_due([skipped], {}, REPOS, T0)
             due, _ = bot.pick_due([skipped], state, REPOS, T0 + 60 * MIN)
             self.assertIsNone(due, skipped)
+
+    def test_a_failed_delivery_uses_no_daily_run(self):
+        prs = [pr(number=n) for n in range(1, 13)]
+        _, state = bot.pick_due(prs, {}, REPOS, T0)
+        for tick in range(1, 13):
+            due, state = bot.pick_due(prs, state, REPOS, T0 + 10 * MIN + tick)
+            self.assertIsNotNone(due)
+
+
+class Outcome(unittest.TestCase):
+    def test_client_errors_stop_the_bot_and_the_rest_retry(self):
+        cases = {200: "ok", 204: "ok", 401: "broken", 403: "broken", 404: "broken",
+                 408: "retry", 429: "retry", 500: "retry", 502: "retry", None: "retry"}
+        for code, want in cases.items():
+            self.assertEqual(bot.outcome(code), want, code)
+
+
+class SummaryLine(unittest.TestCase):
+    def test_reads_round_score_and_ci_from_the_summary(self):
+        body = ("<!-- CODE_REVIEW_SUMMARY -->\n<sub>x</sub>\n\n"
+                "## Code review r2: 7/10 at `abc123def`\n\n- nit\n\n**CI:** failed: lint.\n")
+        self.assertEqual(bot.summary_line(body), "r2: 7/10 at `abc123def`, CI failed: lint.")
+
+    def test_no_summary_yet(self):
+        self.assertEqual(bot.summary_line(""), "no review posted yet")
 
 
 if __name__ == "__main__":

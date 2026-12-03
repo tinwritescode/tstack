@@ -10,10 +10,12 @@ import hmac
 import json
 import os
 import plistlib
+import re
 import secrets
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 QUIET = 10 * 60  # a head must sit still this long, so quick fix-up pushes land first
@@ -30,6 +32,7 @@ LOG = os.path.join(STATE_DIR, "poll.log")
 LABEL = "com.tstack.pr-review-bot"
 PLIST = os.path.join(HOME, "Library", "LaunchAgents", f"{LABEL}.plist")
 KEYCHAIN = ["-s", "pr-review-bot", "-a", "webhook"]
+MARKER = "<!-- CODE_REVIEW_SUMMARY -->"
 
 # Your own PRs never match: GitHub can't request a review from a PR's author.
 SEARCH = """{ search(query: "is:pr is:open user-review-requested:@me", type: ISSUE, first: 50) {
@@ -61,13 +64,48 @@ def pick_due(prs, state, repos, now):
         quiet = now - seen[key(p)]["since"] >= QUIET
         cooled = key(p) not in fired or now - fired[key(p)] >= GAP
         if quiet and cooled:
-            return p, {**unchanged, "fired": {**fired, key(p): now}, "count": count + 1}
+            return p, {**unchanged, "fired": {**fired, key(p): now}}
     return None, unchanged
 
 
+def delivered(state):
+    """Count a run against the daily cap once T3 has accepted it."""
+    return {**state, "count": state["count"] + 1}
+
+
+def outcome(code):
+    """ok, retry (after GAP), or broken (stop until `on`) for a webhook status; None is a network error."""
+    if code is not None and 200 <= code < 300:
+        return "ok"
+    if code is not None and 400 <= code < 500 and code not in (408, 429):
+        return "broken"
+    return "retry"
+
+
+def summary_line(body):
+    heading = re.search(r"^## Code review (.+)$", body, re.M)
+    if not heading:
+        return "no review posted yet"
+    ci = re.search(r"^\*\*CI:\*\* (.+)$", body, re.M)
+    return f"{heading[1]}, CI {ci[1]}" if ci else heading[1]
+
+
+def gh(*args):
+    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+
+
+def latest_summary(pr_key, login):
+    repo, number = pr_key.split("#")
+    try:
+        lines = gh("api", "--paginate", f"repos/{repo}/issues/{number}/comments", "--jq",
+                   f'.[] | select(.user.login == "{login}" and (.body | contains("{MARKER}"))) | .body | @json')
+    except subprocess.CalledProcessError as e:
+        return f"gh failed: {e.stderr.strip()[:100]}"
+    return summary_line(json.loads(lines.splitlines()[-1]) if lines.strip() else "")
+
+
 def search():
-    out = subprocess.run(["gh", "api", "graphql", "-f", f"query={SEARCH}"],
-                         check=True, capture_output=True, text=True).stdout
+    out = gh("api", "graphql", "-f", f"query={SEARCH}")
     return [{"repo": n["repository"]["nameWithOwner"], "number": n["number"],
              "headSha": n["headRefOid"], "isDraft": n["isDraft"],
              # A deleted author comes back as null; treat it as a person.
@@ -130,8 +168,20 @@ def post(url, secret, pr):
     request = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": "application/json", "User-Agent": "pr-review-bot",
         "X-Hub-Signature-256": f"sha256={signature}"})
-    with urllib.request.urlopen(request, timeout=30):
-        pass
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except OSError:
+        return None
+
+
+def notify(message):
+    # argv keeps the message out of the AppleScript source.
+    subprocess.run(["osascript", "-e", "on run argv", "-e",
+                    'display notification (item 1 of argv) with title "pr-review-bot"',
+                    "-e", "end run", message], capture_output=True)
 
 
 def log(message):
@@ -142,6 +192,9 @@ def run():
     if on_battery():
         return
     config = load_config()
+    old = load_state()
+    if old.get("broken"):
+        return
     secret = read_secret()
     if secret is None:
         return log("no signing secret in the Keychain. Run the skill's setup.")
@@ -149,14 +202,22 @@ def run():
         prs = search()
     except subprocess.CalledProcessError as e:
         return log(f"gh search failed: {e.stderr.strip()[:200]}")
-    due, state = pick_due(prs, load_state(), config["repos"], time.time())
-    save_state(state)  # before the POST: a failed POST counts as a run and retries after GAP
-    if due:
-        try:
-            post(config["webhookUrl"], secret, due)
-            log(f"started a review of {key(due)} at {due['headSha'][:9]}")
-        except OSError as e:
-            log(f"could not start a review of {key(due)}: {e}")
+    due, state = pick_due(prs, old, config["repos"], time.time())
+    save_state(state)  # before the POST: a crash mid-POST still waits GAP before retrying
+    if not due:
+        return
+    code = post(config["webhookUrl"], secret, due)
+    result = outcome(code)
+    if result == "ok":
+        save_state(delivered(state))
+        log(f"started a review of {key(due)} at {due['headSha'][:9]}")
+    elif result == "retry":
+        log(f"could not start a review of {key(due)} (HTTP {code}); retrying in {GAP // 60} minutes")
+    else:
+        reason = f"the webhook answered HTTP {code}"
+        save_state({**state, "broken": reason})
+        log(f"stopped: {reason}. Fix it, then run `pr-review-bot on`.")
+        notify(f"Stopped: {reason}. Fix it, then run pr-review-bot on.")
 
 
 def launchctl(*args):
@@ -165,6 +226,9 @@ def launchctl(*args):
 
 def turn_on():
     load_config()
+    state = load_state()
+    if state.pop("broken", None):
+        save_state(state)
     os.makedirs(STATE_DIR, exist_ok=True)
     os.makedirs(os.path.dirname(PLIST), exist_ok=True)
     with open(PLIST, "wb") as f:
@@ -196,9 +260,14 @@ def status():
     loaded = launchctl("print", f"gui/{os.getuid()}/{LABEL}").returncode == 0
     state = load_state()
     print("on" if loaded else "off")
+    if state.get("broken"):
+        print(f"broken: {state['broken']}. Fix it, then run `pr-review-bot on`.")
     print(f"runs today: {state.get('count', 0)} of {DAILY_CAP} ({state.get('day', '-')})")
-    for k, since in state.get("seen", {}).items():
-        print(f"  requested: {k} at {since['sha'][:9]}")
+    seen = state.get("seen", {})
+    if seen or state.get("fired"):
+        login = gh("api", "user", "--jq", ".login").strip()
+    for k in sorted({*seen, *state.get("fired", {})}):
+        print(f"  {k}: {'requested' if k in seen else 'reviewed'}, {latest_summary(k, login)}")
     if os.path.exists(LOG):
         with open(LOG) as f:
             print("".join(f.readlines()[-5:]), end="")
