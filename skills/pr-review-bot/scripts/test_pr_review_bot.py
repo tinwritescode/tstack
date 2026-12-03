@@ -71,11 +71,16 @@ class PickDue(unittest.TestCase):
 
 
 class Outcome(unittest.TestCase):
-    def test_client_errors_stop_the_bot_and_the_rest_retry(self):
-        cases = {200: "ok", 204: "ok", 401: "broken", 403: "broken", 404: "broken",
-                 408: "retry", 429: "retry", 500: "retry", 502: "retry", None: "retry"}
-        for code, want in cases.items():
-            self.assertEqual(bot.outcome(code), want, code)
+    def test_a_missing_project_or_t3_stops_the_bot_and_the_rest_retry(self):
+        cases = [
+            (0, "thread:project:1:2", "ok"),
+            (1, "No T3 Code project matches '/src/app'. Pass a project id or a path inside a project.", "broken"),
+            (127, "t3 not found", "broken"),
+            (1, "connect ECONNREFUSED 127.0.0.1:3773", "retry"),
+            (None, "timed out after 60 seconds", "retry"),
+        ]
+        for code, output, want in cases:
+            self.assertEqual(bot.outcome(code, output), want, output)
 
 
 class SummaryLine(unittest.TestCase):

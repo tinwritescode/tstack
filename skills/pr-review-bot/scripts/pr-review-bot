@@ -1,22 +1,17 @@
 #!/usr/bin/env python3
-"""pr-review-bot: start a T3 Code review run for each PR that asks for your review.
+"""pr-review-bot: start a T3 Code review thread for each PR that asks for your review.
 
   pr-review-bot on|off|status   load, unload or show the launchd poller
   pr-review-bot run             poll once (launchd runs this every 5 minutes)
-  pr-review-bot secret          print the webhook signing secret, creating it once
 """
-import hashlib
-import hmac
 import json
 import os
 import plistlib
 import re
-import secrets
+import shutil
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 
 QUIET = 10 * 60  # a head must sit still this long, so quick fix-up pushes land first
 GAP = 30 * 60  # between two runs on the same PR; a failed run retries after this
@@ -31,7 +26,7 @@ STATE = os.path.join(STATE_DIR, "state.json")
 LOG = os.path.join(STATE_DIR, "poll.log")
 LABEL = "com.tstack.pr-review-bot"
 PLIST = os.path.join(HOME, "Library", "LaunchAgents", f"{LABEL}.plist")
-KEYCHAIN = ["-s", "pr-review-bot", "-a", "webhook"]
+T3 = shutil.which("t3") or os.path.join(HOME, ".t3", "bin", "t3")
 MARKER = "<!-- CODE_REVIEW_SUMMARY -->"
 
 # Your own PRs never match: GitHub can't request a review from a PR's author.
@@ -73,11 +68,12 @@ def delivered(state):
     return {**state, "count": state["count"] + 1}
 
 
-def outcome(code):
-    """ok, retry (after GAP), or broken (stop until `on`) for a webhook status; None is a network error."""
-    if code is not None and 200 <= code < 300:
+def outcome(code, output):
+    """ok, retry (after GAP), or broken (stop until `on`) for `t3 thread start`; code None is a timeout."""
+    if code == 0:
         return "ok"
-    if code is not None and 400 <= code < 500 and code not in (408, 429):
+    # shortcut: t3 exits 1 for every error, so match its text; upgrade if it gains distinct exit codes.
+    if code == 127 or "No T3 Code project matches" in output:
         return "broken"
     return "retry"
 
@@ -118,30 +114,15 @@ def on_battery():
     return "Battery Power" in out
 
 
-def read_secret():
-    found = subprocess.run(["security", "find-generic-password", *KEYCHAIN, "-w"],
-                           capture_output=True, text=True)
-    return found.stdout.strip() if found.returncode == 0 else None
-
-
-def print_secret():
-    value = read_secret()
-    if value is None:
-        value = secrets.token_hex(32)
-        # shortcut: the value is on security's argv for a moment, visible to ps; fine on a one-user Mac.
-        subprocess.run(["security", "add-generic-password", *KEYCHAIN, "-w", value], check=True)
-    print(value)
-
-
 def load_config():
     try:
         with open(CONFIG) as f:
             config = json.load(f)
     except (OSError, ValueError):
         config = {}
-    repos, url = config.get("repos"), config.get("webhookUrl")
-    if not isinstance(repos, dict) or not repos or not isinstance(url, str) or not url.startswith("https://"):
-        sys.exit(f"{CONFIG} needs a non-empty \"repos\" map and an https \"webhookUrl\". Run the skill's setup.")
+    repos = config.get("repos")
+    if not isinstance(repos, dict) or not repos:
+        sys.exit(f"{CONFIG} needs a non-empty \"repos\" map. Run the skill's setup.")
     return config
 
 
@@ -161,20 +142,18 @@ def save_state(state):
     os.replace(tmp, STATE)
 
 
-def post(url, secret, pr):
-    body = json.dumps({k: pr[k] for k in ("repo", "number", "headSha")}).encode()
-    signature = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    # The relay's Cloudflare answers urllib's default User-Agent with 403 (error 1010).
-    request = urllib.request.Request(url, data=body, method="POST", headers={
-        "Content-Type": "application/json", "User-Agent": "pr-review-bot",
-        "X-Hub-Signature-256": f"sha256={signature}"})
+def start_review(pr, clone):
+    """Start a T3 thread in the clone's project. Returns (exit code or None on timeout, output)."""
+    message = (f"Run the pr-review-bot skill for this review request: "
+               f"repo {pr['repo']}, PR {pr['number']}, head {pr['headSha']}.")
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.status
-    except urllib.error.HTTPError as e:
-        return e.code
-    except OSError:
-        return None
+        done = subprocess.run([T3, "thread", "start", "--title", f"Review {key(pr)}", clone, message],
+                              capture_output=True, text=True, timeout=60)
+    except FileNotFoundError:
+        return 127, f"{T3} not found"
+    except subprocess.TimeoutExpired:
+        return None, "timed out after 60 seconds"
+    return done.returncode, (done.stdout + done.stderr).strip()
 
 
 def notify(message):
@@ -195,26 +174,23 @@ def run():
     old = load_state()
     if old.get("broken"):
         return
-    secret = read_secret()
-    if secret is None:
-        return log("no signing secret in the Keychain. Run the skill's setup.")
     try:
         prs = search()
     except subprocess.CalledProcessError as e:
         return log(f"gh search failed: {e.stderr.strip()[:200]}")
     due, state = pick_due(prs, old, config["repos"], time.time())
-    save_state(state)  # before the POST: a crash mid-POST still waits GAP before retrying
+    save_state(state)  # before starting: a crash mid-start still waits GAP before retrying
     if not due:
         return
-    code = post(config["webhookUrl"], secret, due)
-    result = outcome(code)
+    code, output = start_review(due, config["repos"][due["repo"]])
+    result = outcome(code, output)
     if result == "ok":
         save_state(delivered(state))
-        log(f"started a review of {key(due)} at {due['headSha'][:9]}")
+        log(f"started a review of {key(due)} at {due['headSha'][:9]}: {output}")
     elif result == "retry":
-        log(f"could not start a review of {key(due)} (HTTP {code}); retrying in {GAP // 60} minutes")
+        log(f"could not start a review of {key(due)} ({output[:200]}); retrying in {GAP // 60} minutes")
     else:
-        reason = f"the webhook answered HTTP {code}"
+        reason = output[:200]
         save_state({**state, "broken": reason})
         log(f"stopped: {reason}. Fix it, then run `pr-review-bot on`.")
         notify(f"Stopped: {reason}. Fix it, then run pr-review-bot on.")
@@ -274,8 +250,7 @@ def status():
 
 
 def main():
-    commands = {"on": turn_on, "off": turn_off, "status": status, "run": run,
-                "secret": print_secret}
+    commands = {"on": turn_on, "off": turn_off, "status": status, "run": run}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     commands[sys.argv[1]]()

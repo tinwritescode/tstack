@@ -40,7 +40,7 @@ cp -R tstack/skills/* ~/.codex/skills/    # Codex
 
 - An authenticated [GitHub CLI](https://cli.github.com) (`gh`).
 - `python3` for `babysit-pr`'s `pr-wait` script.
-- `pr-review-bot` needs T3 Code (a webhook task and `watch_pull_request`), macOS (launchd and Keychain), and `python3`.
+- `pr-review-bot` needs T3 Code (its `t3` CLI and `watch_pull_request`), macOS (launchd), and `python3`.
 - `council` and `sol-loop` need subagents on other providers' models. T3 Code
   does this with `delegate_task`. Otherwise you need a harness that can run
   those models.
