@@ -126,8 +126,10 @@ def save_state(state):
 def post(url, secret, pr):
     body = json.dumps({k: pr[k] for k in ("repo", "number", "headSha")}).encode()
     signature = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    # The relay's Cloudflare answers urllib's default User-Agent with 403 (error 1010).
     request = urllib.request.Request(url, data=body, method="POST", headers={
-        "Content-Type": "application/json", "X-Hub-Signature-256": f"sha256={signature}"})
+        "Content-Type": "application/json", "User-Agent": "pr-review-bot",
+        "X-Hub-Signature-256": f"sha256={signature}"})
     with urllib.request.urlopen(request, timeout=30):
         pass
 
